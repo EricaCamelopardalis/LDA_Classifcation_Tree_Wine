@@ -1,0 +1,233 @@
+---
+title: "Simple_Classification_Tree"
+author: "Clara Smith"
+date: "2025-05-03"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+# Libraries
+library(tidyverse)
+library(rpart)
+library(rpart.plot)
+library(pROC)
+library(caret)
+library(gt)
+```
+
+
+```{r}
+# Set working directory
+setwd("/Users/clarasmith/Documents/Spring 2025/Statistical Learning/Project_3/wine_quality/")
+```
+
+```{r}
+# Clara
+# Using readr
+red_wine <- read_delim("wine_quality/winequality-red.csv", delim = ";")
+white_wine <- read_delim("wine_quality/winequality-white.csv", delim = ";")
+
+# View data
+red_wine
+white_wine
+```
+
+```{r}
+# Merge dataframes 
+red_wine <- red_wine %>% mutate(type = "red")
+white_wine <- white_wine %>% mutate(type = "white")
+
+# Combine rows
+wine_data <- bind_rows(red_wine, white_wine)
+```
+
+
+```{r}
+# Convert type to a factor column
+wine_data$type <- as.factor(wine_data$type)
+```
+
+```{r}
+# Fit a classification tree with max depth = 2
+tree_model <- rpart(type ~ ., data = wine_data, method = "class",
+                    control = rpart.control(maxdepth = 2))
+```
+
+```{r}
+# Summarize tree model
+summary(tree_model)
+```
+
+```{r}
+table(wine_data$type)
+```
+
+
+```{r}
+rpart.plot(tree_model,
+           type = 2,               # box style with labels below splits
+           extra = 106,            # show prob of 2nd class + percent of obs + prediction
+           under = TRUE,           
+           faclen = 0,             
+           varlen = 0,             
+           cex = 1.2,              
+           box.palette = "Blues",  # nicer colors
+           fallen.leaves = TRUE,   # leaves at bottom
+           main = "Simple Model",
+           cex.main = 2,
+           compress = TRUE)
+```
+```{r}
+# Check out the reported variable importances
+tree_model$variable.importance
+```
+```{r}
+# Convert named vector to a proper data frame
+importance_df <- enframe(tree_model$variable.importance, name = "Variable", value = "Importance") %>%
+  arrange(desc(Importance))
+
+# Create a styled gt table
+importance_df %>%
+  gt() %>%
+  tab_header(title = "Variable Importance in Decision Tree Model") %>%
+  fmt_number(columns = "Importance", decimals = 3) %>%
+  data_color(
+    columns = "Importance",
+   colors = scales::col_numeric(palette = "Blues", domain = c(0, 1))
+  ) %>%
+  tab_options(
+    table.font.names = "Arial",
+    table.font.size = 14,
+    heading.title.font.size = 18,
+    heading.title.font.weight = "bold",
+    data_row.padding = px(10)
+  )
+```
+
+
+```{r}
+# Quickly perform a train/test split with the simple tree
+# Split the dataset in two
+set.seed(2025)
+
+wine_idx <- sample(nrow(wine_data), size = 0.7 * nrow(wine_data)) # Do a 70-30 split
+wine_train <- wine_data[wine_idx, ]
+wine_test <- wine_data[-wine_idx, ]
+```
+
+```{r}
+# Predict simple tree classes using predict
+tree_pred_class <- predict(tree_model, newdata = wine_test, type = "class")
+```
+
+```{r}
+# Do the same for the probabilities
+tree_pred_prob <- predict(tree_model, newdata = wine_test, type = "prob")[, "white"]
+```
+
+
+```{r}
+# Print the accuracy for the tree.
+tree_test_accuracy <- mean(tree_pred_class == wine_test$type)
+print(paste("Test Accuracy:", round(tree_test_accuracy, 4)))
+```
+
+```{r}
+# Create an ROC curve with pROC
+tree_roc <- roc(wine_test$type, tree_pred_prob, levels = c("red", "white"))
+tree_auc <- auc(tree_roc)
+print(paste("AUC:", round(tree_auc, 4)))
+
+# Plot ROC
+plot(tree_roc, main = "ROC Curve - Tree Model", col = "darkblue", lwd = 2)
+```
+
+```{r}
+# Create a barplot that summarizes the most important variables for the simple tree
+
+# Convert and sort variable importance, but first, dataframe because ggplot2
+var_imp_df <- data.frame(
+  Variable = names(tree_model$variable.importance),
+  Importance = as.numeric(tree_model$variable.importance)
+)
+
+# Order the variables from most to least important.
+var_imp_df <- var_imp_df[order(var_imp_df$Importance), ]
+
+# Plot
+ggplot(var_imp_df, aes(x = reorder(Variable, Importance), y = Importance)) +
+  geom_col(fill = "lightblue") +
+  coord_flip() +
+  labs(title = "Variable Importance (Mean Decrease in Gini)",
+       x = "Variable",
+       y = "Importance") +
+  theme_minimal(base_size = 14) +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+
+```
+
+```{r}
+# Confusion matrix
+tree_confusion_matrix  <- confusionMatrix(tree_pred_class, wine_test$type, positive = "white")
+print(tree_confusion_matrix)
+```
+
+```{r}
+# Print metrics
+tree_confusion_matrix$overall["Accuracy"]
+tree_confusion_matrix$byClass["Sensitivity"]
+tree_confusion_matrix$byClass["Specificity"]
+```
+
+```{r}
+# Create a set of numbers for depths one through six
+depths <- 1:6 
+
+# Make a template dataframe to hold the eventual loop results
+results <- data.frame(Depth = depths, Accuracy = NA, Sensitivity = NA, Specificity = NA)
+
+# Loop through depths
+for (depth in depths) {
+  # Make tree model, throwing in depth for maxdepth
+  tree_model_depth <- rpart(type ~ ., data = wine_train, method = "class", control = rpart.control(maxdepth = depth))
+  
+  # Predict upon every depth
+  tree_pred_class_depth <- predict(tree_model_depth, newdata = wine_test, type = "class")
+  
+  # Grab the confusion matric from caret
+  conf_mat_depth <- confusionMatrix(tree_pred_class_depth, wine_test$type, positive = "white")
+  
+  # Store key metrics in the dataframe
+  results[depths == depth, "Accuracy"] <- conf_mat_depth$overall["Accuracy"]
+  results[depths == depth, "Sensitivity"] <- conf_mat_depth$byClass["Sensitivity"]
+  results[depths == depth, "Specificity"] <- conf_mat_depth$byClass["Specificity"]
+}
+
+# View results
+print(results)
+```
+```{r}
+# Use gt to make the output very pretty.
+results %>%
+  gt() %>%
+  tab_header(title = "Decision Tree Metrics by Depth") %>%
+  fmt_number(columns = 2:4, decimals = 3) %>%
+  data_color(
+    columns = 2:4,
+    colors = scales::col_numeric(palette = "Blues", domain = c(0, 1))
+  ) %>%
+  tab_options(
+    table.font.names = "Arial",
+    table.font.size = 14,
+    heading.title.font.size = 18,
+    data_row.padding = px(10),
+  )
+```
+

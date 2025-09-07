@@ -1,0 +1,427 @@
+---
+title: "LDA"
+author: "Clara Smith"
+date: "2025-04-11"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+setwd("/Users/clarasmith/Documents/Spring 2025/Statistical Learning/Project_3/wine_quality/")
+```
+
+```{r}
+# Clara
+# Import packages.
+library(tidyverse)
+library(skimr)
+library(MASS)
+library(caret)
+library(pROC)
+library(gmodels)
+library(vcd)
+```
+
+
+```{r}
+# Clara
+# Using readr
+red_wine <- read_delim("wine_quality/winequality-red.csv", delim = ";")
+white_wine <- read_delim("wine_quality/winequality-white.csv", delim = ";")
+
+# View data
+red_wine
+white_wine
+```
+```{r}
+# Merge dataframes 
+red_wine <- red_wine %>% mutate(type = "red")
+white_wine <- white_wine %>% mutate(type = "white")
+
+# Combine rows
+wine_all <- bind_rows(red_wine, white_wine)
+```
+
+```{r}
+# Brief EDA
+
+# Skin dataframe
+skim(wine_all)
+
+ggplot(wine_all, aes(x = quality, fill = type)) +
+  geom_bar(position = "dodge") +
+  scale_fill_manual(values = c("red" = "#D7263D", "white" = "#1B98E0")) +
+  labs(
+    title = "Wine Quality Ratings by Type",
+    x = "Quality Score",
+    y = "Count",
+    fill = "Wine Type"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    legend.position = "right",
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+
+```
+```{r}
+# Introduce quality ranks
+wine_all <- wine_all %>%
+  mutate(quality_label = case_when(
+    quality %in% c(3, 4) ~ "poor",
+    quality %in% c(5, 6, 7) ~ "normal",
+    quality %in% c(8, 9) ~ "excellent"
+  ))
+
+# Factorize
+wine_all <- wine_all %>%
+  mutate(quality_label = factor(quality_label, levels = c("poor", "normal", "excellent")),
+         quality = factor(quality),
+         type = factor(type)
+  )
+
+# Get rid of spaces
+colnames(wine_all) <- gsub(" ", "_", colnames(wine_all))
+
+# Check to make sure gsub worked
+colnames(wine_all)
+glimpse(wine_all)
+```
+
+```{r}
+# Scale data in preparation for LDA.
+wine_scaled <- wine_all %>%
+  dplyr::select(-quality, -quality_label, -type) %>%  # Exclude non-numeric columns
+  scale()  # Scale the numeric columns
+
+wine_scaled_total <- cbind(wine_all %>% dplyr::select(quality, quality_label, type), wine_scaled)
+
+# Check the final dataset
+wine_scaled_total
+```
+
+```{r}
+# Select only the numeric columns and check the mean and standard deviation
+wine_numeric <- wine_scaled_total %>%
+  select_if(is.numeric)
+
+# Check the mean of each scaled predictor variable (should be near 0)
+apply(wine_numeric, 2, mean)
+
+# Check the standard deviation of each scaled predictor variable (should be near 1)
+apply(wine_numeric, 2, sd)
+```
+```{r}
+# Look at the scaled dataset with numeric columns. 
+wine_numeric
+```
+
+```{r}
+# Filter out quality
+wine_scaled_final <- wine_scaled_total %>%
+  dplyr::select(-quality, -quality_label)
+
+# Make sure that there's one factor, and all of the numeric predictors. 
+wine_scaled_final
+``` 
+
+```{r}
+# Commence LDA
+lda_model <- lda(type ~ ., data = wine_scaled_final)
+
+# View model
+lda_model
+```
+
+
+```{r}
+# Train/test split. 
+# Group decided on 60/40. 
+# Much borrowed from https://topepo.github.io/caret/data-splitting.html
+# and Brett Lantz pages 387 - 415 for model evaluation criteria 
+
+# Set seed 
+set.seed(2025)
+
+# Make a balanced split of the data
+train_index <- createDataPartition(wine_scaled_final$type, p = 0.6, list = FALSE)
+
+# Split the data
+train_data <- wine_scaled_final[train_index, ]
+test_data <- wine_scaled_final[-train_index, ]
+```
+ 
+```{r}
+# Train LDA model with proper ROC setup
+ctrl <- trainControl(method = "cv",       # 10-fold CV
+                     classProbs = TRUE,   # Needed for ROC
+                     summaryFunction = twoClassSummary)  # Tells caret to compute ROC, Sens, Spec
+# Train LDA model
+lda_model <- train(type ~ ., 
+                   data = train_data,
+                   method = "lda",
+                   trControl = ctrl,
+                   metric = "ROC")
+```
+
+ 
+```{r}
+# Store the predictions and probabilities for the data
+lda_preds <- predict(lda_model, newdata = test_data)
+lda_probs <- predict(lda_model, newdata = test_data, type = "prob")
+
+# Store the classes of the real dataset
+actual_classes <- test_data$type
+
+# Create result table
+lda_results <- data.frame(
+  ID = 1:nrow(test_data),
+  actual_type = actual_classes,
+  predict_type = lda_preds,
+  prob_red = round(lda_probs$red, 5),
+  prob_white = round(lda_probs$white, 5)
+)
+
+# Combine into an neat dataframe
+lda_results <- lda_results[, c("ID", "actual_type", "predict_type", "prob_red", "prob_white")]
+
+# View the resutls
+lda_results
+```
+
+```{r}
+# Make a confusion matrix. 
+confusion_matrix_LDA <- confusionMatrix(lda_results$predict_type, lda_results$actual_type)
+
+# Make a CrossTable (from gmodels)
+CrossTable_LDA <- CrossTable(lda_results$actual_type, lda_results$predict_type)
+
+# Print the crosstable and confusion matrix
+confusion_matrix_LDA
+CrossTable_LDA
+```
+
+```{r}
+# Calculate the Kappa statistic automatically using the vcd package. 
+Kappa(table(lda_results$actual_type, lda_results$predict_type))
+
+```
+
+
+```{r}
+# Print out manually more metrics. 
+confusion_matrix_LDA$overall["Accuracy"]
+confusion_matrix_LDA$byClass["Sensitivity"]
+confusion_matrix_LDA$byClass["Specificity"]
+```
+```{r}
+# Make sure a binary factor
+lda_results$actual_type <- factor(lda_results$actual_type, levels = c("white", "red"))
+
+# Create the ROC curve with pROC
+lda_roc <- roc(response = lda_results$actual_type, predictor = lda_results$prob_red)
+```
+
+```{r}
+# Plot the ROC curve
+plot(lda_roc, main = "ROC curve for for Wine LDA Model",
+     col = "blue", lwd = 2, grid = TRUE, legacy.axes = TRUE)
+```
+
+```{r}
+# Looking at normal wine alone.
+# View original dataset
+wine_all
+```
+```{r}
+# Drop all that is not normal.
+wine_normal <- subset(wine_all, quality_label == "normal")
+
+# Drop unused factors
+wine_normal$quality_label <- NULL  # drop since it's now all the same
+wine_normal$quality <- NULL  
+
+# Drop quality and type
+wine_normal
+```
+
+```{r}
+# Copy and paste routine to make LDA
+# Scale data in preparation for LDA.
+wine_normal_scaled <- wine_normal %>%
+  dplyr::select(-type) %>%  # Exclude non-numeric columns
+  scale()  # Scale the numeric columns
+
+wine_normal_scaled_final <- cbind(wine_normal %>% dplyr::select(type), wine_normal_scaled)
+
+# Check the final dataset
+wine_normal_scaled_final
+```
+```{r}
+# Commence LDA-Normal
+lda_model_normal <- lda(type ~ ., data = wine_normal_scaled_final)
+```
+
+```{r}
+# Train/test split on normal wines 
+# Copy virtually copy and pasted
+# Group decided on 60/40. 
+# Much borrowed from https://topepo.github.io/caret/data-splitting.html
+
+# Set seed 
+set.seed(2025)
+
+# Make a balanced split of the data
+train_index <- createDataPartition(wine_normal_scaled_final$type, p = 0.6, list = FALSE)
+
+# Split the data
+train_data <- wine_normal_scaled_final[train_index, ]
+test_data <- wine_normal_scaled_final[-train_index, ]
+```
+ 
+```{r}
+# Train LDA model with proper ROC setup
+ctrl <- trainControl(method = "cv",       # 10-fold CV
+                     classProbs = TRUE,   # Needed for ROC
+                     summaryFunction = twoClassSummary)  # Tells caret to compute ROC, Sens, Spec
+# Train LDA model
+lda_model_normal <- train(type ~ ., 
+                   data = train_data,
+                   method = "lda",
+                   trControl = ctrl,
+                   metric = "ROC")
+```
+
+```{r}
+# Store predictions and probabilities
+lda_preds_normal <- predict(lda_model_normal, newdata = test_data)
+lda_probs_normal <- predict(lda_model_normal, newdata = test_data, type = "prob")
+
+# Store the real classes
+actual_classes_normal <- test_data$type
+
+# Create result table
+lda_results_normal <- data.frame(
+  ID = 1:nrow(test_data),
+  actual_type = actual_classes_normal,
+  predict_type = lda_preds_normal,
+  prob_red = round(lda_probs_normal$red, 5),
+  prob_white = round(lda_probs_normal$white, 5)
+)
+
+# Make into dataframe
+lda_results_normal <- lda_results_normal[, c("ID", "actual_type", "predict_type", "prob_red", "prob_white")]
+
+# Print the results for the normal wine 
+lda_results_normal
+```
+
+```{r}
+# Make a confusion matrix. 
+confusion_matrix_LDA_normal <- confusionMatrix(lda_results_normal$predict_type, lda_results_normal$actual_type)
+
+# Make a CrossTable (from gmodels)
+CrossTable_LDA_normal <- CrossTable(lda_results_normal$actual_type, lda_results_normal$predict_type)
+
+# Print the crosstable and confusion matrix
+confusion_matrix_LDA_normal
+CrossTable_LDA_normal
+```
+
+```{r}
+# Calculate the Kappa statistic automatically using the vcd package. 
+Kappa(table(lda_results_normal$actual_type, lda_results_normal$predict_type))
+
+```
+
+
+```{r}
+# Metrics, again
+confusion_matrix_LDA_normal$overall["Accuracy"]
+confusion_matrix_LDA_normal$byClass["Sensitivity"]
+confusion_matrix_LDA_normal$byClass["Specificity"]
+```
+```{r}
+# Make sure a binary factor
+lda_results_normal$actual_type <- factor(lda_results_normal$actual_type, levels = c("white", "red"))
+
+# Make the ROC Curve
+lda_roc_normal <- roc(response = lda_results_normal$actual_type, predictor = lda_results_normal$prob_red)
+```
+
+```{r}
+# Plot the ROC Curve
+plot(lda_roc_normal, main = "ROC curve for for Wine LDA Model that is Normal",
+     col = "red", lwd = 2, grid = TRUE, legacy.axes = TRUE)
+```
+
+```{r}
+ # Plot both ROC curves at the same time.
+
+# Get AUCs to stick on legend
+auc_all <- auc(lda_roc)
+auc_normal <- auc(lda_roc_normal)
+
+# Plot the original
+plot(lda_roc, main = "ROC curve for for Wine LDA Model",
+     col = "blue", lwd = 2, grid = TRUE, legacy.axes = TRUE)
+
+# Add the normal wines
+lines(lda_roc_normal,
+      col = "red",
+      lwd = 2)
+
+# Add legend with AUC values
+legend("bottomright",
+       legend = c(
+         paste("All Wines (AUC =", round(auc_all, 3), ")"),
+         paste("Normal Wines (AUC =", round(auc_normal, 3), ")")
+       ),
+       col = c("blue", "red"),
+       lwd = 2)
+```
+
+
+Question responses:
+
+1. Which chemical charcteristics are most influential for determining wine type? 
+
+- The prior probabilities are the proportions of each class in the dataset. So, ~24.6% of the data is red wine, and ~75% of the data is white wine. If the model were to blindly choose, it would predict that any wine is white. 
+- The group means are the average value for every scaled predictor per group (red/white).  
+  - For instance, fixed_acidity for red wine has higher values on average than compared to white wine. 
+
+- What matters the most is the coefficients of the linear discriminants. They tell you the degree in which one feature pushes a classification towards red or white wine. 
+  - For white wines, residual sugar, total sulfur dioxide, and fixed acidity are the most important features for determining white wine. Residual sugar and total sulfur dioxide have very high positive coefficients (1.671 and 1.134 respectively)
+  - For red wine, density has the most significant influence, with a staggering -2.730. Alcohol content is also a bit influential, with a coefficient of -0.984. 
+  - Density, alcohol content, and residual sugar are the key factors in differentiating red and white wines. Density and alcohol are particularly strong predictors for red wine, while residual sugar plays a very significant role in identifying white wine.
+  
+2. How well do different classification methods (e.g., logistic regression,
+LDA, QDA, KNN) perform in predicting wine type?
+- For LDA:
+  - Look at the results in the ConfusionMatrix. 
+  - The accuracy is 99.23%. 99.23% of instances are classified correctly. 
+  - The sensitivity is 99.34%. The model correctly identifies 99.37% of the true white wines.
+  - The specificity is 98.90%. The model correctly identifies 98.90 of the true red wines. 
+  - The Kappa statistic measures the agreement between the predictions and the true levels. Its value si 0.9793. It is almost perfect.
+  - The ROC curve is pointed heavily to the left; the curve almost looks like a right angle. This is indication that the model is making very confident predictions. The nearly vertical line at the start, though, indicates a degree of conservativeness as the model identifies nearly all values as white as lower thresholds. 
+  - The very sharp transition in the ROC curve means that the model is very good at separating classes. 
+  
+3. Does you analysis change if you only use the ”normal” wines and drop
+the ”excellent” and ”poor” ones. This question explores balanced /
+imbalanced classes in classification.
+- Very little.
+  - When the model focuses on normal wines only, the performance is slightly better-- the normal accuracy is 0.9967, compared to 0.9923 when including all wines. 
+  - The models are definitely biased towards predicting white wines over red. It's slightly more pronounced in the all wines model because of the other categories being included. 
+  - The sensitivity and specificity for the normal wines is 0.9994 and 0.9885. The all wines sensitivity is slightly lower than normal wines, and slightly higher for specificity. The extra classes introduce model complexity.
+  - The AUC values are important. The AUC differences between the two models are extremely small, suggesting that including excellent and poor wines has a marginal impact on the actual classification. 
+
+Ways to account for class imbalances:
+- Resample the data such to make classes more balanced. SMOTE is a good way to do this. SMOTE is a rebalancing technique that generates a synthetic dataset that makes new examples of the minority class (red). SMOTE primarily does this through kNN, and randomly selects one of x kNNs made of that observation.
+- Ensemble methods are also a good idea. XGBoost can incorporate weights, and balanced random forests can undersample the majority class (white wine) in their construction. 
